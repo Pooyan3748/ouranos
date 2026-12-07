@@ -11,7 +11,10 @@ public class Protocol818to800 extends ProtocolToProtocol {
     protected void registerProtocol() {
         this.registerClientbound(StartGamePacket.class, wrapped -> {
             final StartGamePacket packet = (StartGamePacket) wrapped.getPacket();
-            packet.setAuthoritativeMovementMode(AuthoritativeMovementMode.SERVER_WITH_REWIND);
+            // SERVER_WITH_REWIND tells the client the server drives movement with rewind-based
+            // corrections. Geyser never sends those corrections, so a translated client left on
+            // SERVER_WITH_REWIND only ever sees its input rejected and stays stuck.
+            packet.setAuthoritativeMovementMode(AuthoritativeMovementMode.SERVER);
 
             packet.getExperiments().add(new ExperimentData("experimental_graphics", true));
             packet.getExperiments().add(new ExperimentData("y_2025_drop_2", true));

@@ -7,7 +7,13 @@ import org.cloudburstmc.protocol.bedrock.data.EncodingSettings;
 public class CodecUtil {
     public static BedrockCodec rebuildCodec(BedrockCodec codec) {
         BedrockCodecHelper helper = codec.createHelper();
-        helper.setEncodingSettings(EncodingSettings.builder().maxListSize(Integer.MAX_VALUE).maxByteArraySize(Integer.MAX_VALUE).maxNetworkNBTSize(Integer.MAX_VALUE).maxItemNBTSize(Integer.MAX_VALUE).maxStringLength(Integer.MAX_VALUE).build());
+        // CLIENT-scale limits, not MAX_VALUE: translated chunk/item payloads legitimately
+        // exceed SERVER defaults (sub-1.19 clients receive large old-format chunk data),
+        // but unbounded caps let a malicious peer force multi-GB allocations (OOM/DoS).
+        helper.setEncodingSettings(EncodingSettings.CLIENT.toBuilder()
+                .maxListSize(65536)
+                .maxInventoryActionsOrRequests(1024)
+                .build());
         return codec.toBuilder().helper(() -> helper).build();
     }
 }

@@ -35,8 +35,18 @@ public class ItemTranslator {
     public static ItemData makePolyfillItem(int input, int output, ItemData itemData) {
         final String oldIdentifier = itemData.getDefinition().getIdentifier();
         final String mappedIdentifier = ItemIdentifierConverter.translate(oldIdentifier, input, output);
-        final String finalIdentifier = Objects.equals(oldIdentifier, mappedIdentifier) || ItemTypeDictionary.getInstance(output).getEntries().get(mappedIdentifier) == null
-                ? itemData.getBlockDefinition() == null || itemData.getBlockDefinition().getRuntimeId() == 0 ? "minecraft:paper" : "minecraft:barrier" : mappedIdentifier;
+        // Prefer the mapped identifier only if the old client actually knows it (i.e. the
+        // downgrade chain produced a valid old item such as poplar -> dark oak). Never emit
+        // an unknown identifier: an unresolvable runtime id is what crashes old clients on
+        // pickup (the item's numeric id must exist in the client's item palette).
+        final String finalIdentifier;
+        if (!Objects.equals(oldIdentifier, mappedIdentifier) && ItemTypeDictionary.getInstance(output).getEntries().get(mappedIdentifier) != null) {
+            finalIdentifier = mappedIdentifier;
+        } else if (ItemTypeDictionary.getInstance(output).getEntries().get(oldIdentifier) != null) {
+            finalIdentifier = oldIdentifier;
+        } else {
+            finalIdentifier = itemData.getBlockDefinition() == null || itemData.getBlockDefinition().getRuntimeId() == 0 ? "minecraft:paper" : "minecraft:barrier";
+        }
 
         var def = itemData.getDefinition();
         var polyfillItem = ItemData.builder().usingNetId(itemData.isUsingNetId()).netId(itemData.getNetId()).count(itemData.getCount()).damage(0).

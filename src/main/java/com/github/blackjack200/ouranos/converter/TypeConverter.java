@@ -24,7 +24,14 @@ import org.cloudburstmc.protocol.bedrock.codec.v582.Bedrock_v582;
 import org.cloudburstmc.protocol.bedrock.data.definitions.BlockDefinition;
 import org.cloudburstmc.protocol.bedrock.data.definitions.ItemDefinition;
 import org.cloudburstmc.protocol.bedrock.data.definitions.SimpleItemDefinition;
+import org.cloudburstmc.protocol.bedrock.data.inventory.CreativeItemData;
 import org.cloudburstmc.protocol.bedrock.data.inventory.ItemData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.crafting.recipe.FurnaceRecipeData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.crafting.recipe.RecipeData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.crafting.recipe.ShapedRecipeData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.crafting.recipe.ShapelessRecipeData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.crafting.recipe.SmithingTransformRecipeData;
+import org.cloudburstmc.protocol.bedrock.packet.CraftingDataPacket;
 
 import java.util.ArrayList;
 
@@ -89,17 +96,30 @@ public class TypeConverter {
         if (itemTypeInfo == null) {
             return ItemTranslator.makePolyfillItem(input, output, itemData);
         }
-        builder.definition(itemTypeInfo.toDefinition(translatedId)).damage(translatedMeta);
+        var newDef = itemTypeInfo.toDefinition(translatedId);
+        builder.definition(newDef).damage(translatedMeta);
         return builder.build();
     }
 
     @SneakyThrows
     public int rewriteFullChunk(OuranosSession session, int input, int output, ByteBuf from, ByteBuf to, int dimension, int sections) throws ChunkRewriteException {
         var subChunks = new ArrayList<ByteBuf>();
-        for (var section = 0; section < sections; section++) {
-            var buf = ByteBufAllocator.DEFAULT.buffer();
-            rewriteSubChunk(session, input, output, from, buf);
-            subChunks.add(buf);
+        try {
+            for (var section = 0; section < sections; section++) {
+                var buf = ByteBufAllocator.DEFAULT.buffer();
+                try {
+                    rewriteSubChunk(session, input, output, from, buf);
+                } catch (Throwable t) {
+                    ReferenceCountUtil.release(buf); // partial section must not leak
+                    throw t;
+                }
+                subChunks.add(buf);
+            }
+        } catch (Throwable t) {
+            for (var subChunk : subChunks) {
+                ReferenceCountUtil.release(subChunk);
+            }
+            throw t;
         }
         var allSubChunks = new ArrayList<>(subChunks);
         if (subChunks.size() >= 4 && input > Bedrock_v475.CODEC.getProtocolVersion() && output < Bedrock_v475.CODEC.getProtocolVersion()) {
@@ -119,8 +139,11 @@ public class TypeConverter {
             to.writeBytes(new byte[512]);
         }
         var biomeBuf = rewriteBiomePalette(input, output, from, getDimensionChunkBounds(input, dimension), getDimensionChunkBounds(output, dimension));
-        to.writeBytes(biomeBuf);
-        ReferenceCountUtil.release(biomeBuf);
+        try {
+            to.writeBytes(biomeBuf);
+        } finally {
+            ReferenceCountUtil.release(biomeBuf);
+        }
 
         var borderBlocks = from.readByte();
         to.writeByte(borderBlocks);
@@ -132,6 +155,16 @@ public class TypeConverter {
 
     private static ByteBuf rewriteBiomePalette(int input, int output, ByteBuf from, int nInputSection, int nOutputSection) throws ChunkRewriteException {
         var biomeBuf = ByteBufAllocator.DEFAULT.buffer().touch();
+        try {
+            buildBiomePalette(biomeBuf, input, output, from, nInputSection, nOutputSection);
+            return biomeBuf;
+        } catch (Throwable t) {
+            ReferenceCountUtil.release(biomeBuf); // partial palette must not leak
+            throw t;
+        }
+    }
+
+    private static void buildBiomePalette(ByteBuf biomeBuf, int input, int output, ByteBuf from, int nInputSection, int nOutputSection) throws ChunkRewriteException {
         var palettes = new ArrayList<Palette<Integer>>();
         if (input >= Bedrock_v475.CODEC.getProtocolVersion()) {
             for (int x = nInputSection; x > 0; x--) {
@@ -139,17 +172,21 @@ public class TypeConverter {
             }
         } else {
             var biomeData = from.readBytes(256);
-            var palette = new Palette<>(0);
-            for (int x = 0; x < 16; x++) {
-                for (int z = 0; z < 16; z++) {
-                    int biomeId = biomeData.getByte((z << 4) | x);
-                    for (int y = 0; y < 16; y++) {
-                        palette.set(x, z, y, biomeId);
+            try {
+                var palette = new Palette<>(0);
+                for (int x = 0; x < 16; x++) {
+                    for (int z = 0; z < 16; z++) {
+                        int biomeId = biomeData.getByte((z << 4) | x);
+                        for (int y = 0; y < 16; y++) {
+                            palette.set(x, z, y, biomeId);
+                        }
                     }
                 }
-            }
-            for (int x = nInputSection; x > 0; x--) {
-                palettes.add(palette);
+                for (int x = nInputSection; x > 0; x--) {
+                    palettes.add(palette);
+                }
+            } finally {
+                ReferenceCountUtil.release(biomeData); // copied into palette above
             }
         }
         if (output >= Bedrock_v475.CODEC.getProtocolVersion()) {
@@ -178,7 +215,6 @@ public class TypeConverter {
             }
             biomeBuf.writeBytes(bytes);
         }
-        return biomeBuf;
     }
 
     @SneakyThrows
@@ -275,8 +311,8 @@ public class TypeConverter {
             return stateHash;
         }
 
-        Integer translated = outputDict.toRuntimeId(stateHash);
-        return translated == null ? outputDict.getFallbackRuntimeId() : translated;
+        int translated = outputDict.toRuntimeId(stateHash);
+        return translated == -1 ? outputDict.getFallbackRuntimeId() : translated;
     }
 
     public BlockDefinition translateBlockDefinition(OuranosSession session, int input, int output, BlockDefinition definition) {
@@ -313,8 +349,51 @@ public class TypeConverter {
 //        return InvalidDescriptor.INSTANCE;
 //    }
 //
-//    public static CreativeItemData translateCreativeItemData(int input, int output, CreativeItemData itemData) {
-//        var item = translateItemData(input, output, itemData.getItem());
-//        return new CreativeItemData(item, itemData.getNetId(), itemData.getGroupId());
-//    }
+    public static void translateCraftingData(CraftingDataPacket packet, OuranosSession session, int input, int output) {
+        // Translate result ItemData in each recipe.  Ingredient descriptors carry
+        // runtime IDs that are codec-specific; translating them requires knowing the
+        // target codec's item dictionary, which is available through the session.
+        for (RecipeData data : packet.getCraftingData()) {
+            if (data instanceof ShapelessRecipeData shapeless) {
+                shapeless.getResults().replaceAll(item -> translateItemData(session, input, output, item));
+            } else if (data instanceof ShapedRecipeData shaped) {
+                shaped.getResults().replaceAll(item -> translateItemData(session, input, output, item));
+            } else if (data instanceof FurnaceRecipeData furnace) {
+                if (furnace.getResult() != null) {
+                    // FurnaceRecipeData is @Value — rebuild with translated result
+                    int idx = packet.getCraftingData().indexOf(data);
+                    if (idx >= 0) {
+                        packet.getCraftingData().set(idx,
+                                FurnaceRecipeData.of(furnace.getType(), furnace.getInputId(),
+                                        furnace.getInputData(),
+                                        translateItemData(session, input, output, furnace.getResult()),
+                                        furnace.getTag()));
+                    }
+                }
+            }
+            // SmithingTransformRecipeData — result is ItemData, rebuild with translation
+            else if (data instanceof SmithingTransformRecipeData smithing) {
+                int idx = packet.getCraftingData().indexOf(data);
+                if (idx >= 0) {
+                    packet.getCraftingData().set(idx,
+                            SmithingTransformRecipeData.of(
+                                    smithing.getId(),
+                                    smithing.getTemplate(),
+                                    smithing.getBase(),
+                                    smithing.getAddition(),
+                                    translateItemData(session, input, output, smithing.getResult()),
+                                    smithing.getTag(),
+                                    smithing.getNetId()));
+                }
+            }
+            // MultiRecipeData — no ItemData, nothing to translate
+            // SmithingTrimRecipeData — no result ItemData
+        }
+        packet.setCleanRecipes(true);
+    }
+
+    public static CreativeItemData translateCreativeItemData(OuranosSession session, int input, int output, CreativeItemData itemData) {
+        var item = translateItemData(session, input, output, itemData.getItem());
+        return new CreativeItemData(item, itemData.getNetId(), itemData.getGroupId());
+    }
 }

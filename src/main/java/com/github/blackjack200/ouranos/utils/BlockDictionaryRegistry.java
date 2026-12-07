@@ -9,10 +9,15 @@ public record BlockDictionaryRegistry(int protocol, boolean hashedBlockIds) impl
     @Override
     public BlockDefinition getDefinition(int runtimeId) {
         final BlockStateDictionary.Dictionary entry = BlockStateDictionary.getInstance(this.protocol);
-        var hash = runtimeId;
-        if (!this.hashedBlockIds) {
-            hash = entry.toLatestStateHash(runtimeId);
+        // Unknown runtime IDs (e.g. a new 1.26.x block the client's dictionary doesn't have)
+        // must NOT resolve here: returning a bogus lambda makes the v361 helper's
+        // BlockDefinitionTransformer.deserialize explode with an NPE later (see
+        // SetEntityData VARIANT crash). Return null so the value is skipped cleanly.
+        Integer latestStateHash = entry.toLatestStateHash(runtimeId);
+        if (!this.hashedBlockIds && latestStateHash == null) {
+            return null;
         }
+        var hash = this.hashedBlockIds ? runtimeId : latestStateHash;
         final BlockStateDictionary.Dictionary.BlockEntry states = entry.lookupStateFromStateHash(hash);
         if (states == null) {
             return () -> runtimeId; // This is fine.

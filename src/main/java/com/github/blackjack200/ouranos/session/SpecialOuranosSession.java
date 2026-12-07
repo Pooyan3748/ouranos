@@ -2,6 +2,7 @@ package com.github.blackjack200.ouranos.session;
 
 import com.github.blackjack200.ouranos.ProtocolInfo;
 import com.github.blackjack200.ouranos.utils.BlockDictionaryRegistry;
+import com.github.blackjack200.ouranos.utils.PacketBuffers;
 import io.netty.buffer.ByteBuf;
 import lombok.Getter;
 import org.cloudburstmc.protocol.bedrock.codec.BedrockCodec;
@@ -39,25 +40,37 @@ public abstract class SpecialOuranosSession extends OuranosSession {
     }
 
     public final Integer translateClientbound(ByteBuf input, ByteBuf output, int id) {
-        BedrockPacket packet = this.serverCodec.tryDecode(this.serverCodecHelper, input, id);
-        packet = this.translateClientbound(packet);
-        if (packet == null || this.clientCodec.getPacketDefinition(packet.getClass()) == null) {
-            return null;
-        }
+        BedrockPacket decoded = this.serverCodec.tryDecode(this.serverCodecHelper, input, id);
+        BedrockPacket packet = null;
+        try {
+            packet = this.translateClientbound(decoded);
+            if (packet == null || this.clientCodec.getPacketDefinition(packet.getClass()) == null) {
+                return null;
+            }
 
-        this.clientCodec.tryEncode(this.clientCodecHelper, output, packet);
-        return this.clientCodec.getPacketDefinition(packet.getClass()).getId();
+            this.clientCodec.tryEncode(this.clientCodecHelper, output, packet);
+            return this.clientCodec.getPacketDefinition(packet.getClass()).getId();
+        } finally {
+            PacketBuffers.release(packet); // re-encoded above; slices pin input otherwise
+            PacketBuffers.release(decoded); // translators may swap the object; drop the original too
+        }
     }
 
     public final Integer translateServerbound(ByteBuf input, ByteBuf output, int id) {
-        BedrockPacket packet = this.clientCodec.tryDecode(this.clientCodecHelper, input, id);
-        packet = this.translateServerbound(packet);
-        if (packet == null || this.serverCodec.getPacketDefinition(packet.getClass()) == null) {
-            return null;
-        }
+        BedrockPacket decoded = this.clientCodec.tryDecode(this.clientCodecHelper, input, id);
+        BedrockPacket packet = null;
+        try {
+            packet = this.translateServerbound(decoded);
+            if (packet == null || this.serverCodec.getPacketDefinition(packet.getClass()) == null) {
+                return null;
+            }
 
-        this.serverCodec.tryEncode(this.serverCodecHelper, output, packet);
-        return this.serverCodec.getPacketDefinition(packet.getClass()).getId();
+            this.serverCodec.tryEncode(this.serverCodecHelper, output, packet);
+            return this.serverCodec.getPacketDefinition(packet.getClass()).getId();
+        } finally {
+            PacketBuffers.release(packet); // re-encoded above; slices pin input otherwise
+            PacketBuffers.release(decoded); // translators may swap the object; drop the original too
+        }
     }
 
     public final void encodeClient(final BedrockPacket packet, final ByteBuf output) {

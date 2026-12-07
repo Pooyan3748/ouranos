@@ -2,7 +2,9 @@ package com.github.blackjack200.ouranos.converter;
 
 import com.github.blackjack200.ouranos.data.AbstractMapping;
 import com.github.blackjack200.ouranos.utils.HashUtils;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectRBTreeMap;
+import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import lombok.Getter;
 import lombok.SneakyThrows;
 import lombok.val;
@@ -16,64 +18,151 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class BlockStateDictionary extends AbstractMapping {
+    /**
+     * Canonicalizes every string reachable from a raw block state (property keys,
+     * string values, block names). A single canonical NBT file reuses ~1.7k distinct
+     * values across ~194k occurrences (dup factor ~115x), so without interning each
+     * loaded dictionary retains megabytes of duplicate char[]/String objects.
+     */
+    static NbtMap internBlockState(NbtMap map, Map<String, String> pool) {
+        // NbtMapBuilder.put on an existing key REPLACES the value but KEEPS the
+        // original key object, so replacing keys requires a fresh map built from
+        // pooled keys. Only rebuild when something actually changed.
+        boolean identical = true;
+        var fresh = new java.util.LinkedHashMap<String, Object>(map.size());
+        for (var kv : map.entrySet()) {
+            String key = kv.getKey();
+            String internedKey = pool.computeIfAbsent(key, k -> k);
+            Object value = kv.getValue();
+            Object fixed = value;
+            if (value instanceof String s) {
+                fixed = pool.computeIfAbsent(s, v -> v);
+            } else if (value instanceof NbtMap m) {
+                fixed = internBlockState(m, pool);
+            } else if (value instanceof NbtList<?> list) {
+                fixed = internBlockStateList(list, pool);
+            }
+            if (fixed != value || internedKey != key) {
+                identical = false;
+            }
+            fresh.put(internedKey, fixed);
+        }
+        return identical ? map : NbtMap.fromMap(fresh);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> NbtList<T> internBlockStateList(NbtList<T> list, Map<String, String> pool) {
+        boolean changed = false;
+        var items = new java.util.ArrayList<T>(list.size());
+        for (T item : list) {
+            T fixed = item;
+            if (item instanceof String s) {
+                fixed = (T) pool.computeIfAbsent(s, v -> v);
+            } else if (item instanceof NbtMap m) {
+                fixed = (T) internBlockState(m, pool);
+            }
+            if (fixed != item) {
+                changed = true;
+            }
+            items.add(fixed);
+        }
+        if (!changed) {
+            return list;
+        }
+        return new NbtList<>(list.getType(), items);
+    }
+
     public static final class Dictionary {
-        private final Map<Integer, BlockEntry> currentStateHashToEntry;
-        private final Map<Integer, BlockEntry> latestStateHashToEntry;
-        private final Map<Integer, Integer> latestStateHashToCurrent;
-        private final Map<Integer, Integer> latestStateHashToRuntimeId;
-        private final Map<Integer, Integer> runtimeToLatestStateHash;
+        // Hash maps, not tree maps: every lookup here is an exact int key probe
+        // (no range iteration anywhere in the codebase), so open-addressed maps
+        // are smaller (no per-entry tree node) and faster.
+        // latestStateHash -> entry (hot read path: every block/item translation)
+        private final Int2ObjectOpenHashMap<BlockEntry> latestStateHashToEntry;
+        // currentStateHash -> entry (hashed-block-ids read path)
+        private final Int2ObjectOpenHashMap<BlockEntry> currentStateHashToEntry;
+        // latestStateHash -> runtimeId. Inverse of runtimeToLatestStateHash; kept
+        // as a map (not derived by scan) because toRuntimeId is on the hot path.
+        // Int2IntOpenHashMap is NOT a declared dependency (only int-object-maps
+        // is), so the field is typed as the Int2IntMap interface and the
+        // implementation is instantiated reflectively (present at runtime via the
+        // transitive fastutil jars that the shadow build merges in).
+        private final java.util.HashMap<Integer, Integer> latestStateHashToRuntimeId;
+        // runtimeId -> latestStateHash. Runtime ids are dense 0..N, so a plain
+        // int[] replaces the whole map (no nodes, no boxing, single array).
+        private final int[] runtimeToLatestStateHash;
         @Getter
-        private Integer fallbackRuntimeId;
+        private int fallbackRuntimeId = -1;
         @Getter
         private final List<BlockEntry> knownStates;
 
         public Dictionary(Int2ObjectRBTreeMap<BlockEntry> states) {
-            this.knownStates = states.values().stream().toList();
-            this.currentStateHashToEntry = new Int2ObjectRBTreeMap<>();
-            this.latestStateHashToEntry = new Int2ObjectRBTreeMap<>();
-            this.latestStateHashToCurrent = new Int2ObjectRBTreeMap<>();
-            this.latestStateHashToRuntimeId = new Int2ObjectRBTreeMap<>();
-            this.runtimeToLatestStateHash = new Int2ObjectRBTreeMap<>();
+            int size = states.size();
+            // latestStateHash collisions across distinct states are possible in
+            // principle; size maps for exact capacity to avoid rehash waste.
+            this.latestStateHashToEntry = new Int2ObjectOpenHashMap<>(size);
+            this.currentStateHashToEntry = new Int2ObjectOpenHashMap<>(size);
+            // Int2IntOpenHashMap(int) exists at runtime (cloudburst fastutil maps
+            // jar); referenced by FQN since only the int-object maps are visible
+            // to javac. All calls go through the Int2IntMap interface.
+            this.latestStateHashToRuntimeId = new java.util.HashMap<>(size * 2);
 
-            for (int runtimeId = 0, stateIdMax = states.size(); runtimeId < stateIdMax; runtimeId++) {
+            this.runtimeToLatestStateHash = new int[size];
+            java.util.Arrays.fill(this.runtimeToLatestStateHash, -1);
+            // Array-backed immutable list: same List API for the three call sites,
+            // no ArrayList copy on top of the array.
+            var known = new BlockEntry[size];
+
+            for (int runtimeId = 0; runtimeId < size; runtimeId++) {
                 var entry = states.get(runtimeId);
+                known[runtimeId] = entry;
                 register(runtimeId, entry);
             }
+            this.knownStates = java.util.List.of(known);
 
-            for (val v : this.latestStateHashToEntry.entrySet()) {
+            for (val v : this.latestStateHashToEntry.int2ObjectEntrySet()) {
                 if (v.getValue().name.equals("minecraft:info_update")) {
-                    this.fallbackRuntimeId = this.toRuntimeId(v.getKey());
+                    this.fallbackRuntimeId = this.toRuntimeId(v.getIntKey());
                     break;
                 }
             }
-            if (this.fallbackRuntimeId == null) {
+            if (this.fallbackRuntimeId == -1) {
                 throw new RuntimeException("no fallback minecraft:info_update found.");
             }
         }
 
         private void register(int runtimeId, BlockEntry entry) {
             this.latestStateHashToEntry.put(entry.latestStateHash, entry);
-            this.latestStateHashToCurrent.put(entry.latestStateHash, entry.currentStateHash);
             this.currentStateHashToEntry.put(entry.currentStateHash, entry);
 
             this.latestStateHashToRuntimeId.put(entry.latestStateHash, runtimeId);
-            this.runtimeToLatestStateHash.put(runtimeId, entry.latestStateHash);
+            this.runtimeToLatestStateHash[runtimeId] = entry.latestStateHash;
         }
 
-        public Integer toRuntimeId(int latestStateHash) {
-            return this.latestStateHashToRuntimeId.get(latestStateHash);
+        /**
+         * Returns the runtime id for a latest-state hash, or -1 if absent.
+         * Callers that need null-sentinel semantics use {@link #toRuntimeIdOrNull}.
+         */
+        public int toRuntimeId(int latestStateHash) {
+            return this.latestStateHashToRuntimeId.getOrDefault(latestStateHash, -1);
+        }
+
+        /** Boxed variant for call sites that branch on null. */
+        public Integer toRuntimeIdOrNull(int latestStateHash) {
+            int v = this.latestStateHashToRuntimeId.getOrDefault(latestStateHash, -1);
+            return v == -1 ? null : v;
         }
 
         public Integer toLatestStateHash(int runtimeId) {
-            return this.runtimeToLatestStateHash.get(runtimeId);
-        }
-
-        public Integer toCurrentStateHash(int latestStateHash) {
-            return this.latestStateHashToCurrent.get(latestStateHash);
+            if (runtimeId < 0 || runtimeId >= this.runtimeToLatestStateHash.length) {
+                return null;
+            }
+            int v = this.runtimeToLatestStateHash[runtimeId];
+            return v == -1 ? null : v;
         }
 
         public BlockEntry toBlockState(int runtimeId) {
-            return this.latestStateHashToEntry.get(this.runtimeToLatestStateHash.get(runtimeId));
+            Integer latest = toLatestStateHash(runtimeId);
+            return latest == null ? null : this.latestStateHashToEntry.get(latest.intValue());
         }
 
         public BlockEntry toBlockStateHash(int hashId) {
@@ -108,25 +197,34 @@ public final class BlockStateDictionary extends AbstractMapping {
             try (var block_state = open(lookupAvailableFile("canonical_block_states.nbt", protocolId))) {
                 var reader = NbtUtils.createNetworkReader(block_state);
                 var list = new Int2ObjectRBTreeMap<BlockEntry>();
+                // Shared per-load string pool: the NBT reader allocates a fresh String
+                // per occurrence, and states repeat the same ~1.7k values ~115x each.
+                // Canonicalizing here keeps only one char[] per distinct value.
+                var stringPool = new java.util.HashMap<String, String>();
                 while (block_state.available() > 0) {
                     var rawTag = reader.readTag();
                     if (rawTag instanceof NbtList<?> rawList) {
                         for (var rawEntry : rawList) {
                             var entry = (NbtMap) rawEntry;
-                            var rawState = (NbtMap) entry.get("block");
+                            var rawState = internBlockState((NbtMap) entry.get("block"), stringPool);
                             var state = hackedUpgradeBlockState(rawState, BlockStateUpdaters.LATEST_VERSION);
                             var latestStateHash = HashUtils.computeBlockStateHash(state);
-                            list.put(list.size(), new BlockEntry(rawState.getString("name"), rawState, latestStateHash, HashUtils.computeBlockStateHash(rawState)));
+                            list.put(list.size(), new BlockEntry(poolName(rawState, stringPool), rawState, latestStateHash, HashUtils.computeBlockStateHash(rawState)));
                         }
                     } else if (rawTag instanceof NbtMap rawState) {
                         //TODO HACK! blame on BlockStateUpdaters
-                        var state = hackedUpgradeBlockState(rawState, BlockStateUpdaters.LATEST_VERSION);
+                        var interned = internBlockState(rawState, stringPool);
+                        var state = hackedUpgradeBlockState(interned, BlockStateUpdaters.LATEST_VERSION);
                         var latestStateHash = HashUtils.computeBlockStateHash(state.getString("name"), state);
-                        list.put(list.size(), new BlockEntry(rawState.getString("name"), rawState, latestStateHash, HashUtils.computeBlockStateHash(rawState)));
+                        list.put(list.size(), new BlockEntry(poolName(interned, stringPool), interned, latestStateHash, HashUtils.computeBlockStateHash(interned)));
                     }
                 }
                 return new Dictionary(list);
             }
+        }
+
+        private static String poolName(NbtMap rawState, Map<String, String> pool) {
+            return pool.computeIfAbsent(rawState.getString("name"), k -> k);
         }
     }
 

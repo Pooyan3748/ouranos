@@ -110,14 +110,23 @@ public class GlobalWorldTranslator extends ProtocolToProtocol {
             final LevelChunkPacket packet = (LevelChunkPacket) wrapped.getPacket();
 
             final ByteBuf from = packet.getData();
+            boolean replaced = false;
             final ByteBuf to = AbstractByteBufAllocator.DEFAULT.buffer(from.readableBytes()).touch();
             try {
                 var newSubChunkCount = TypeConverter.rewriteFullChunk(wrapped.session(), wrapped.getInput(), wrapped.getOutput(), from, to, packet.getDimension(), packet.getSubChunksLength());
                 packet.setSubChunksLength(newSubChunkCount);
                 packet.setData(to.retain());
+                replaced = true;
             } catch (ChunkRewriteException ignored) {
+                // Leave the untouched original data in place; undo any partial reads
+                // so the later encode step emits a complete payload.
+                from.readerIndex(0);
             } finally {
-                ReferenceCountUtil.release(from);
+                // `from` is the retained slice the packet owns; only release it once the
+                // packet no longer references it, otherwise the encode step hits a freed buffer.
+                if (replaced) {
+                    ReferenceCountUtil.release(from);
+                }
                 ReferenceCountUtil.release(to);
             }
         });
@@ -128,22 +137,29 @@ public class GlobalWorldTranslator extends ProtocolToProtocol {
             for (final SubChunkData subChunk : packet.getSubChunks()) {
                 if (subChunk.getData().readableBytes() > 0) {
                     final ByteBuf from = subChunk.getData();
+                    boolean replaced = false;
                     final ByteBuf to = AbstractByteBufAllocator.DEFAULT.buffer(from.readableBytes());
                     try {
                         TypeConverter.rewriteSubChunk(wrapped.session(), wrapped.getInput(), wrapped.getOutput(), from, to);
                         TypeConverter.rewriteBlockEntities(wrapped.getInput(), wrapped.getOutput(), from, to);
                         to.writeBytes(from);
                         subChunk.setData(to.retain());
+                        replaced = true;
                     } catch (ChunkRewriteException ignored) {
+                        // Leave the untouched original data in place; undo any partial reads
+                        // so the later encode step emits a complete payload.
+                        from.readerIndex(0);
                     } finally {
-                        ReferenceCountUtil.release(from);
+                        if (replaced) {
+                            ReferenceCountUtil.release(from);
+                        }
                         ReferenceCountUtil.release(to);
                     }
                 }
             }
 
             // I don't like hardcoded code, but since we're already doing this... this make more sense anyway.
-            if (wrapped.getOutput() < Bedrock_v475.CODEC.getProtocolVersion()) {
+            if (wrapped.getOutput() < Bedrock_v475.CODEC.getProtocolVersion() && packet.getSubChunks().size() >= 4) {
                 packet.getSubChunks().subList(0, 4).clear();
             }
         });

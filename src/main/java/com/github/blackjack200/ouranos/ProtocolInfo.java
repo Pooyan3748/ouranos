@@ -18,6 +18,8 @@ import com.github.blackjack200.ouranos.translators.new_to_old.v685to671.Protocol
 import com.github.blackjack200.ouranos.translators.new_to_old.v712to686.Protocol712to686;
 import com.github.blackjack200.ouranos.translators.new_to_old.v729to712.Protocol729to712;
 import com.github.blackjack200.ouranos.translators.new_to_old.v748to729.Protocol748to729;
+import com.github.blackjack200.ouranos.translators.new_to_old.v1001to944.Protocol1001to944;
+import com.github.blackjack200.ouranos.translators.new_to_old.v2168to1001.Protocol2168to1001;
 import com.github.blackjack200.ouranos.translators.new_to_old.v766to748.Protocol766to748;
 import com.github.blackjack200.ouranos.translators.new_to_old.v776to766.Protocol776to766;
 import com.github.blackjack200.ouranos.translators.new_to_old.v818to800.Protocol818to800;
@@ -86,6 +88,10 @@ import org.cloudburstmc.protocol.bedrock.codec.v860.Bedrock_v860;
 import org.cloudburstmc.protocol.bedrock.codec.v898.Bedrock_v898;
 import org.cloudburstmc.protocol.bedrock.codec.v924.Bedrock_v924;
 import org.cloudburstmc.protocol.bedrock.codec.v944.Bedrock_v944;
+import org.cloudburstmc.protocol.bedrock.codec.v975.Bedrock_v975;
+import org.cloudburstmc.protocol.bedrock.codec.v1001.Bedrock_v1001;
+import org.cloudburstmc.protocol.bedrock.codec.v2168.Bedrock_v2168;
+import org.cloudburstmc.protocol.bedrock.codec.v2192.Bedrock_v2192;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -100,6 +106,10 @@ public final class ProtocolInfo {
 
     static {
         // 1.26.x
+        addPacketCodec(Bedrock_v2192.CODEC, 251);
+        addPacketCodec(Bedrock_v2168.CODEC, 251, new Protocol2168to1001(), null);
+        addPacketCodec(Bedrock_v1001.CODEC, 251, new Protocol1001to944(), null);
+        addPacketCodec(Bedrock_v975.CODEC, 251);
         addPacketCodec(Bedrock_v944.CODEC, 251);
         addPacketCodec(Bedrock_v924.CODEC, 251);
 
@@ -221,6 +231,27 @@ public final class ProtocolInfo {
             }
         }
         return null;
+    }
+
+    public static BedrockCodec getCodec(int protocolVersion) {
+        return getPacketCodec(protocolVersion);
+    }
+
+    public static BedrockCodec getCodecByMinecraftVersion(String version) {
+        for (var codec : PACKET_CODECS) {
+            if (codec.getMinecraftVersion().equals(version)) {
+                return codec;
+            }
+        }
+        return null;
+    }
+
+    public static boolean isSupported(int protocolVersion) {
+        return getPacketCodec(protocolVersion) != null;
+    }
+
+    public static Collection<Integer> getSupportedProtocolVersions() {
+        return PACKET_CODECS.stream().map(BedrockCodec::getProtocolVersion).toList();
     }
 
     public static void addPacketCodec(BedrockCodec packetCodec, int schemaId) {

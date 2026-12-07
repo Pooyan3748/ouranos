@@ -1,15 +1,25 @@
 package com.github.blackjack200.ouranos.converter.block;
 
 import com.github.blackjack200.ouranos.converter.BlockStateDictionary;
+import com.github.blackjack200.ouranos.converter.block.impl.BlockStateDowngrader1001to975;
+import com.github.blackjack200.ouranos.converter.block.impl.BlockStateDowngrader2168to1001;
+import com.github.blackjack200.ouranos.converter.block.impl.BlockStateDowngrader2192to2168;
 import com.github.blackjack200.ouranos.converter.block.impl.BlockStateDowngrader766to748;
+import com.github.blackjack200.ouranos.converter.block.impl.BlockStateDowngrader776to766;
 import com.github.blackjack200.ouranos.converter.block.impl.BlockStateDowngrader786to776;
 import com.github.blackjack200.ouranos.converter.block.impl.BlockStateDowngrader818to800;
 import com.github.blackjack200.ouranos.converter.block.impl.BlockStateDowngrader844to827;
+import com.github.blackjack200.ouranos.converter.block.impl.BlockStateDowngrader975to944;
 import com.github.blackjack200.ouranos.utils.HashUtils;
 import org.cloudburstmc.protocol.bedrock.codec.v766.Bedrock_v766;
+import org.cloudburstmc.protocol.bedrock.codec.v776.Bedrock_v776;
 import org.cloudburstmc.protocol.bedrock.codec.v786.Bedrock_v786;
 import org.cloudburstmc.protocol.bedrock.codec.v818.Bedrock_v818;
 import org.cloudburstmc.protocol.bedrock.codec.v844.Bedrock_v844;
+import org.cloudburstmc.protocol.bedrock.codec.v975.Bedrock_v975;
+import org.cloudburstmc.protocol.bedrock.codec.v1001.Bedrock_v1001;
+import org.cloudburstmc.protocol.bedrock.codec.v2168.Bedrock_v2168;
+import org.cloudburstmc.protocol.bedrock.codec.v2192.Bedrock_v2192;
 
 import java.util.Map;
 import java.util.TreeMap;
@@ -21,9 +31,14 @@ public class BlockHashDowngrader {
     }
 
     static {
+        CONVERTERS.put(Bedrock_v2192.CODEC.getProtocolVersion(), BlockStateDowngrader2192to2168::downgradeState);
+        CONVERTERS.put(Bedrock_v2168.CODEC.getProtocolVersion(), BlockStateDowngrader2168to1001::downgradeState);
+        CONVERTERS.put(Bedrock_v1001.CODEC.getProtocolVersion(), BlockStateDowngrader1001to975::downgradeState);
+        CONVERTERS.put(Bedrock_v975.CODEC.getProtocolVersion(), BlockStateDowngrader975to944::downgradeState) ;
         CONVERTERS.put(Bedrock_v844.CODEC.getProtocolVersion(), BlockStateDowngrader844to827::downgradeState);
         CONVERTERS.put(Bedrock_v818.CODEC.getProtocolVersion(), BlockStateDowngrader818to800::downgradeState);
         CONVERTERS.put(Bedrock_v786.CODEC.getProtocolVersion(), BlockStateDowngrader786to776::downgradeState);
+        CONVERTERS.put(Bedrock_v776.CODEC.getProtocolVersion(), BlockStateDowngrader776to766::downgradeState);
         CONVERTERS.put(Bedrock_v766.CODEC.getProtocolVersion(), BlockStateDowngrader766to748::downgradeState);
     }
 

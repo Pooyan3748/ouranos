@@ -7,7 +7,9 @@ import com.github.blackjack200.ouranos.converter.biome.BiomeDefinitionRegistry;
 import com.github.blackjack200.ouranos.session.OuranosSession;
 import com.github.blackjack200.ouranos.translators.global_storage.EntityMetadataStorage;
 import org.cloudburstmc.nbt.NbtMap;
+import org.cloudburstmc.protocol.bedrock.codec.v582.Bedrock_v582;
 import org.cloudburstmc.protocol.bedrock.codec.v800.Bedrock_v800;
+import org.cloudburstmc.protocol.bedrock.data.ScoreInfo;
 import org.cloudburstmc.protocol.bedrock.data.biome.BiomeDefinitionData;
 import org.cloudburstmc.protocol.bedrock.data.biome.BiomeDefinitions;
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataMap;
@@ -44,6 +46,25 @@ public class GlobalProtocolTranslator extends ProtocolToProtocol {
         });
 
         // Downgrade biomes!
+        // v582-v786 servers send biomes as CompressedBiomeDefinitionListPacket instead of
+        // BiomeDefinitionListPacket. Pre-582 clients only know the latter, so decompress
+        // the payload NBT and re-emit it as the legacy packet.
+        this.registerClientbound(CompressedBiomeDefinitionListPacket.class, wrapped -> {
+            if (wrapped.getOutput() >= Bedrock_v582.CODEC.getProtocolVersion()) {
+                return;
+            }
+
+            final CompressedBiomeDefinitionListPacket packet = (CompressedBiomeDefinitionListPacket) wrapped.getPacket();
+            if (packet.getDefinitions() == null) {
+                wrapped.cancel();
+                return;
+            }
+
+            final BiomeDefinitionListPacket legacy = new BiomeDefinitionListPacket();
+            legacy.setDefinitions(packet.getDefinitions());
+            wrapped.setPacket(legacy);
+        });
+
         this.registerClientbound(BiomeDefinitionListPacket.class, wrapped -> {
             final BiomeDefinitionListPacket packet = (BiomeDefinitionListPacket) wrapped.getPacket();
 
@@ -103,8 +124,34 @@ public class GlobalProtocolTranslator extends ProtocolToProtocol {
             packet.setMetadata(cleanMetadata(storage, packet.getMetadata()));
         });
 
+        this.registerClientbound(SetScorePacket.class, wrapped -> {
+            final SetScorePacket packet = (SetScorePacket) wrapped.getPacket();
+            // v2168+ (1.26.40+) removed the packet-level action field; the type lives on each
+            // ScoreInfo instead. Legacy encoders (pre-v2168) call action.ordinal() first, so
+            // re-infer it: all-INVALID infos mean REMOVE, anything else means SET.
+            if (packet.getAction() == null && !packet.getInfos().isEmpty()) {
+                boolean allInvalid = true;
+                for (final ScoreInfo info : packet.getInfos()) {
+                    if (info.getType() != ScoreInfo.ScorerType.INVALID) {
+                        allInvalid = false;
+                        break;
+                    }
+                }
+                packet.setAction(allInvalid ? SetScorePacket.Action.REMOVE : SetScorePacket.Action.SET);
+            }
+        });
+
         this.registerClientbound(PlayerListPacket.class, wrapped -> {
             final PlayerListPacket packet = (PlayerListPacket) wrapped.getPacket();
+            // v2168+ (1.26.40+) puts action on each Entry, not packet-level.
+            // Legacy encoders (v390/v800 family) read packet-level action first.
+            // If packet-level action is null but entries exist, copy from first entry.
+            if (packet.getAction() == null && !packet.getEntries().isEmpty()) {
+                PlayerListPacket.Entry first = packet.getEntries().iterator().next();
+                if (first.getAction() != null) {
+                    packet.setAction(first.getAction());
+                }
+            }
             for (final PlayerListPacket.Entry entry : packet.getEntries()) {
                 entry.setColor(Objects.requireNonNullElse(entry.getColor(), Color.WHITE));
                 if (entry.getSkin() != null) {

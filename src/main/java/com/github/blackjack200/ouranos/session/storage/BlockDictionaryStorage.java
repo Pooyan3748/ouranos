@@ -14,9 +14,23 @@ import org.cloudburstmc.protocol.bedrock.data.BlockPropertyData;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class BlockDictionaryStorage extends OuranosStorage {
+    // Players on the same Bedrock server version receive an identical block list in
+    // StartGamePacket, so the merged dictionary only depends on (protocol, blockset).
+    // Building it expands every custom block permutation and rehashes ~30-190k states —
+    // cache it instead of rebuilding per player join.
+    private static final ConcurrentHashMap<CacheKey, BlockStateDictionary.Dictionary> DICT_CACHE = new ConcurrentHashMap<>();
+
+    // BlockPropertyData is a Lombok @Value and NbtMap has value equality, so the
+    // sorted list itself is a collision-free key. It retains only the StartGame block
+    // list (hundreds of entries), not the merged dictionary (~190k states).
+    private record CacheKey(int protocol, List<BlockPropertyData> blockSet) {
+    }
+
     private final BlockStateDictionary.Dictionary serverDictionary;
     private final BlockStateDictionary.Dictionary clientDictionary;
 
@@ -27,8 +41,13 @@ public class BlockDictionaryStorage extends OuranosStorage {
             serverDictionary = BlockStateDictionary.getInstance(user.getTargetVersion());
             clientDictionary = BlockStateDictionary.getInstance(user.getProtocolId());
         } else {
-            serverDictionary = dict(BlockStateDictionary.getInstance(user.getTargetVersion()), properties);
-            clientDictionary = dict(BlockStateDictionary.getInstance(user.getProtocolId()), properties);
+            var sorted = new ArrayList<>(properties);
+            sorted.sort(Comparator.comparing(BlockPropertyData::getName));
+            List<BlockPropertyData> blockSet = List.copyOf(sorted);
+            serverDictionary = DICT_CACHE.computeIfAbsent(new CacheKey(user.getTargetVersion(), blockSet),
+                    k -> dict(BlockStateDictionary.getInstance(k.protocol()), k.blockSet()));
+            clientDictionary = DICT_CACHE.computeIfAbsent(new CacheKey(user.getProtocolId(), blockSet),
+                    k -> dict(BlockStateDictionary.getInstance(k.protocol()), k.blockSet()));
         }
     }
 

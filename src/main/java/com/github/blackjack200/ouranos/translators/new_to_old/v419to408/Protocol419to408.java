@@ -64,6 +64,7 @@ public class Protocol419to408 extends ProtocolToProtocol {
         });
         this.registerClientbound(AddEntityPacket.class, wrapped -> {
             final AddEntityPacket packet = (AddEntityPacket) wrapped.getPacket();
+            // AddEntityPacket only carries (pitch, yaw); headYaw defaults to yaw.
             wrapped.session().get(EntityTracker_v419.class).cache(packet.getRuntimeEntityId(), packet.getUniqueEntityId(), packet.getPosition(), Vector3f.from(packet.getRotation().getX(), packet.getRotation().getY(), packet.getRotation().getY()));
         });
         this.registerClientbound(MovePlayerPacket.class, wrapped -> {
@@ -75,29 +76,56 @@ public class Protocol419to408 extends ProtocolToProtocol {
             wrapped.session().get(EntityTracker_v419.class).moveAbsolute(packet.getRuntimeEntityId(), packet.getPosition(), packet.getRotation());
         });
 
+        // v408 codecs have no MoveEntityDeltaPacket (introduced in v419), so the packet
+        // cannot be re-encoded downstream. Convert to the absolute movement packet
+        // that pre-419 clients speak, otherwise every delta packet is dropped.
         this.registerClientbound(MoveEntityDeltaPacket.class, wrapped -> {
             final EntityTracker_v419 entityTracker = wrapped.session().get(EntityTracker_v419.class);
             final MoveEntityDeltaPacket packet = (MoveEntityDeltaPacket) wrapped.getPacket();
 
             final EntityTracker_v419.EntityCache entity = entityTracker.getEntity(packet.getRuntimeEntityId());
             if (entity == null) {
+                wrapped.cancel();
                 return;
             }
 
-            packet.setX(Math.round(packet.getX() * 100.0) / 100.0f);
-            packet.setY(Math.round(packet.getY() * 100.0) / 100.0f);
-            packet.setZ(Math.round(packet.getZ() * 100.0) / 100.0f);
+            final MoveEntityAbsolutePacket absolute = new MoveEntityAbsolutePacket();
+            absolute.setRuntimeEntityId(packet.getRuntimeEntityId());
 
-            packet.setDeltaX(toIntDelta(packet.getX(), entity.getPosition().getX()));
-            packet.setDeltaY(toIntDelta(packet.getY(), entity.getPosition().getY()));
-            packet.setDeltaZ(toIntDelta(packet.getZ(), entity.getPosition().getZ()));
+            float posX = entity.getPosition().getX();
+            float posY = entity.getPosition().getY();
+            float posZ = entity.getPosition().getZ();
+            if (packet.getFlags().contains(MoveEntityDeltaPacket.Flag.HAS_X)) {
+                posX = packet.getX();
+            }
+            if (packet.getFlags().contains(MoveEntityDeltaPacket.Flag.HAS_Y)) {
+                posY = packet.getY();
+            }
+            if (packet.getFlags().contains(MoveEntityDeltaPacket.Flag.HAS_Z)) {
+                posZ = packet.getZ();
+            }
+
+            float pitch = entity.getRotation().getX();
+            float yaw = entity.getRotation().getY();
+            float headYaw = entity.getRotation().getZ();
+            if (packet.getFlags().contains(MoveEntityDeltaPacket.Flag.HAS_PITCH)) {
+                pitch = packet.getPitch();
+            }
+            if (packet.getFlags().contains(MoveEntityDeltaPacket.Flag.HAS_YAW)) {
+                yaw = packet.getYaw();
+            }
+            if (packet.getFlags().contains(MoveEntityDeltaPacket.Flag.HAS_HEAD_YAW)) {
+                headYaw = packet.getHeadYaw();
+            }
+
+            absolute.setPosition(Vector3f.from(posX, posY, posZ));
+            absolute.setRotation(Vector3f.from(pitch, yaw, headYaw));
+            absolute.setOnGround(packet.getFlags().contains(MoveEntityDeltaPacket.Flag.ON_GROUND));
+            absolute.setTeleported(packet.getFlags().contains(MoveEntityDeltaPacket.Flag.TELEPORTING));
+            absolute.setForceMove(packet.getFlags().contains(MoveEntityDeltaPacket.Flag.FORCE_MOVE_LOCAL_ENTITY));
 
             entityTracker.moveRelative(entity, packet);
+            wrapped.setPacket(absolute);
         });
-    }
-
-    private int toIntDelta(float current, float prev) {
-        // Cursed....
-        return Float.floatToIntBits(Math.round(current * 100.0) / 100.0f) - Float.floatToIntBits(Math.round(prev * 100.0) / 100.0f);
     }
 }

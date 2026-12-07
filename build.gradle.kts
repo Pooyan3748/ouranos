@@ -9,6 +9,7 @@ group = "com.github.blackjack200.ouranos"
 version = "1.0"
 
 repositories {
+    mavenLocal()
     mavenCentral()
     maven("https://repo.opencollab.dev/main/")
     maven("https://repo.maven.apache.org/maven2/")
@@ -22,6 +23,11 @@ dependencies {
     api(libs.cn.hutool.hutool.core)
     api(libs.org.projectlombok.lombok)
     api(libs.com.google.code.gson.gson)
+    // Compile-only: Int2ObjectOpenHashMap (already transitively present) and
+    // Int2Int* interfaces (same fastutil family; the concrete OpenHashMap impl
+    // arrives transitively at runtime and is shaded into the jar below, so no
+    // extra runtime dependency is declared here).
+    compileOnly("org.cloudburstmc.fastutil.maps:int-object-maps:8.5.15")
 
     annotationProcessor(libs.org.projectlombok.lombok)
 }
@@ -36,9 +42,9 @@ tasks {
             include(dependency("org.allaymc.stateupdater:common:0.1.1"))
             include(dependency("org.allaymc.stateupdater:block-updater:1.21.110-R1"))
             include(dependency("cn.hutool:hutool-core:5.8.40"))
-            include(dependency("org.cloudburstmc.protocol:bedrock-codec:3.0.0.Beta12-SNAPSHOT"))
-            include(dependency("org.cloudburstmc.protocol:common:3.0.0.Beta12-SNAPSHOT"))
-            include(dependency("org.cloudburstmc.protocol:bedrock-connection:3.0.0.Beta12-SNAPSHOT"))
+            include(dependency("org.cloudburstmc.protocol:bedrock-codec:3.0.0.Beta13-SNAPSHOT"))
+            include(dependency("org.cloudburstmc.protocol:common:3.0.0.Beta13-SNAPSHOT"))
+            include(dependency("org.cloudburstmc.protocol:bedrock-connection:3.0.0.Beta13-SNAPSHOT"))
             include(dependency("org.cloudburstmc.fastutil:core:8.5.15"))
             include(dependency("org.cloudburstmc.fastutil.sets:object-sets:8.5.15"))
             include(dependency("org.cloudburstmc.fastutil.sets:long-sets:8.5.15"))
@@ -56,7 +62,7 @@ tasks {
         }
 
         relocate("it.unimi.dsi.fastutil", "com.github.blackjack200.ouranos.shaded.fastutil")
-        relocate("org.cloudburstmc.protocol", "com.github.blackjack200.ouranos.shaded.protocol")
+        // Cloudburst kept un-shadeed so Reversion (which also uses Cloudburst) gets the same class
         relocate("com.google.gson", "com.github.blackjack200.ouranos.shaded.gson")
         relocate("lombok", "com.github.blackjack200.ouranos.shaded.lombok")
         relocate("org.allaymc", "com.github.blackjack200.ouranos.shaded.allymc")

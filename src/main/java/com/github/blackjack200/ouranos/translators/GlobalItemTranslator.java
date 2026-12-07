@@ -9,6 +9,7 @@ import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.ItemSt
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.ItemStackRequestSlotData;
 import org.cloudburstmc.protocol.bedrock.data.inventory.itemstack.request.action.*;
 import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventoryActionData;
+import org.cloudburstmc.protocol.bedrock.data.inventory.transaction.InventorySource;
 import org.cloudburstmc.protocol.bedrock.packet.*;
 
 import java.util.ArrayList;
@@ -70,24 +71,15 @@ public class GlobalItemTranslator extends ProtocolToProtocol {
 
         this.registerClientbound(CraftingDataPacket.class, wrapped -> {
             final CraftingDataPacket packet = (CraftingDataPacket) wrapped.getPacket();
-
-            // TODO: Properly translate these... Not too hard however I'm not used to this codebase (ouranos) yet!
-            packet.getPotionMixData().clear();
-            packet.getMaterialReducers().clear();
-            packet.getCraftingData().clear();
-            packet.getContainerMixData().clear();
-            packet.setCleanRecipes(true);
+            TypeConverter.translateCraftingData(packet, wrapped.session(), wrapped.getInput(), wrapped.getOutput());
         });
 
         this.registerClientbound(CreativeContentPacket.class, wrapped -> {
             final CreativeContentPacket packet = (CreativeContentPacket) wrapped.getPacket();
             final int input = wrapped.getInput(), output = wrapped.getOutput();
 
-            // Temp fix for now.
-            packet.getContents().clear();
-            packet.getGroups().clear();
-//            packet.getContents().replaceAll(itemData -> TypeConverter.translateCreativeItemData(input, output, itemData));
-//            packet.getGroups().replaceAll(group -> group.toBuilder().icon(TypeConverter.translateItemData(input, output, group.getIcon())).build());
+            packet.getContents().replaceAll(itemData -> TypeConverter.translateCreativeItemData(wrapped.session(), input, output, itemData));
+            packet.getGroups().replaceAll(group -> group.toBuilder().icon(TypeConverter.translateItemData(wrapped.session(), input, output, group.getIcon())).build());
         });
 
         this.registerClientbound(AddItemEntityPacket.class, wrapped -> {
@@ -122,9 +114,11 @@ public class GlobalItemTranslator extends ProtocolToProtocol {
 
         final BedrockPacket bedrockPacket = wrapped.getPacket();
         if (bedrockPacket instanceof InventoryTransactionPacket packet) {
+            moveDropMarkerLastServerbound(wrapped, packet);
             for (int i = 0; i < packet.getActions().size(); i++) {
                 final InventoryActionData action = packet.getActions().get(i);
-                packet.getActions().set(i, new InventoryActionData(action.getSource(), action.getSlot(), TypeConverter.translateItemData(wrapped.session(), input, output, action.getFromItem()), TypeConverter.translateItemData(wrapped.session(), input, output, action.getToItem()), action.getStackNetworkId()));
+                var source = action.getSource();
+                packet.getActions().set(i, new InventoryActionData(source, action.getSlot(), TypeConverter.translateItemData(wrapped.session(), input, output, action.getFromItem()), TypeConverter.translateItemData(wrapped.session(), input, output, action.getToItem()), action.getStackNetworkId()));
             }
 
             if (packet.getBlockDefinition() != null) {
@@ -146,13 +140,44 @@ public class GlobalItemTranslator extends ProtocolToProtocol {
         }
     }
 
+    /**
+     * Post-1.26.30 server codecs (v1001+) order NORMAL InventoryTransaction actions as
+     * [container-delta, world-interaction marker], while older clients send
+     * [marker, delta]. Geyser's BedrockInventoryTransactionTranslator reads the
+     * marker at index 0 for pre-1.26.30 sessions; with the spoofed server-side
+     * protocol it reads index 1, so the marker must sit last on serverbound
+     * packets or Geyser silently handles the wrong action (Q-drop eats food).
+     * Only reorders when the packet actually carries a DROP_ITEM marker; every
+     * other shape passes through untouched.
+     */
+    private void moveDropMarkerLastServerbound(WrappedBedrockPacket wrapped, InventoryTransactionPacket packet) {
+        if (wrapped.getInput() >= wrapped.getOutput()) {
+            return;
+        }
+        var actions = packet.getActions();
+        if (actions.size() != 2) {
+            return;
+        }
+        var first = actions.get(0);
+        if (first.getSource().getType() == InventorySource.Type.WORLD_INTERACTION
+                && first.getSource().getFlag() == InventorySource.Flag.DROP_ITEM) {
+            actions.set(0, actions.get(1));
+            actions.set(1, first);
+        }
+    }
+
     private ItemStackRequestSlotData translateItemStackRequestSlotData(ItemStackRequestSlotData dest) {
+        // Preserve the original FullContainerName (including its dynamic id). The v712+ wire
+        // format writes containerName (container + dynamic id); synthesizing a fresh
+        // FullContainerName(container, 0) breaks server-side stack matching, which silently
+        // rejects the request — this is why item drops never reached the server. If the
+        // incoming data has no containerName (pre-v712 client), fall back to a fresh one.
         return new ItemStackRequestSlotData(
                 dest.getContainer(),
                 dest.getSlot(),
                 dest.getStackNetworkId(),
-                Optional.ofNullable(dest.getContainerName())
-                        .orElse(new FullContainerName(dest.getContainer(), 0))
+                dest.getContainerName() != null ? dest.getContainerName()
+                        : new FullContainerName(dest.getContainer(), null)
         );
     }
 }
